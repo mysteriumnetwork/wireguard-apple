@@ -68,7 +68,7 @@ open class WireGuardTunnelProvider: NEPacketTunnelProvider {
                 errorNotifier.notify(PacketTunnelProviderError.couldNotStartBackend)
                 completionHandler(PacketTunnelProviderError.couldNotStartBackend)
 
-            case .invalidState:
+            case .invalidState, .setWireGuardConfiguration:
                 // Must never happen
                 fatalError()
             }
@@ -98,7 +98,8 @@ open class WireGuardTunnelProvider: NEPacketTunnelProvider {
     open override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)? = nil) {
         guard let completionHandler = completionHandler else { return }
 
-        if messageData.count == 1 && messageData[0] == 0 {
+        switch WireGuardProviderMessage(data: messageData) {
+        case .runtimeConfiguration:
             adapter.getRuntimeConfiguration { settings in
                 var data: Data?
                 if let settings = settings {
@@ -106,8 +107,39 @@ open class WireGuardTunnelProvider: NEPacketTunnelProvider {
                 }
                 completionHandler(data)
             }
-        } else {
+
+        case .update(let wgQuickConfig):
+            update(wgQuickConfig: wgQuickConfig) { reply in
+                completionHandler(reply.data)
+            }
+
+        case nil:
             completionHandler(nil)
+        }
+    }
+
+    /// Moves the running tunnel to another configuration without taking the interface down.
+    /// The routes stay as they are, so no traffic goes around the tunnel meanwhile.
+    private func update(wgQuickConfig: String, completionHandler: @escaping (WireGuardUpdateReply) -> Void) {
+        let tunnelConfiguration: TunnelConfiguration
+        do {
+            tunnelConfiguration = try TunnelConfiguration(fromWgQuickConfig: wgQuickConfig)
+        } catch {
+            // The case alone: its payload can be the private key.
+            let reason = String(describing: error).prefix { $0 != "(" }
+            wg_log(.error, message: "Could not read the new tunnel configuration: \(reason)")
+            completionHandler(.failed("invalid configuration: \(reason)"))
+            return
+        }
+
+        adapter.update(tunnelConfiguration: tunnelConfiguration, keepingRoutes: true) { adapterError in
+            if let adapterError = adapterError {
+                wg_log(.error, message: "Updating the tunnel failed: \(adapterError)")
+                completionHandler(.failed("\(adapterError)"))
+            } else {
+                wg_log(.info, staticMessage: "Tunnel updated to the new configuration")
+                completionHandler(.updated)
+            }
         }
     }
 }

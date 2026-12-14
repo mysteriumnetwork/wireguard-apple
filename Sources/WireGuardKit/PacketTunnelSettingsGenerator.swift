@@ -74,6 +74,20 @@ class PacketTunnelSettingsGenerator {
         return (wgSettings, resolutionResults)
     }
 
+    /// Whether `other` leads to the network settings this one does. Covers every input of
+    /// `generateNetworkSettings()`; the peers' keys and endpoints are not among them.
+    /// With `keepingRoutes` the allowed IPs, which become the routes, are left out.
+    func hasSameNetworkSettings(as other: PacketTunnelSettingsGenerator, keepingRoutes: Bool = false) -> Bool {
+        let interface = tunnelConfiguration.interface
+        let otherInterface = other.tunnelConfiguration.interface
+        return interface.addresses == otherInterface.addresses &&
+            interface.dns == otherInterface.dns &&
+            interface.dnsSearch == otherInterface.dnsSearch &&
+            interface.mtu == otherInterface.mtu &&
+            (keepingRoutes ||
+                tunnelConfiguration.peers.flatMap { $0.allowedIPs } == other.tunnelConfiguration.peers.flatMap { $0.allowedIPs })
+    }
+
     func generateNetworkSettings() -> NEPacketTunnelNetworkSettings {
         /* iOS requires a tunnel endpoint, whereas in WireGuard it's valid for
          * a tunnel to have no endpoint, or for there to be many endpoints, in
