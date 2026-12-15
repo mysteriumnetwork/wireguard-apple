@@ -24,6 +24,9 @@ public enum WireGuardAdapterError: Error {
 
     /// Failure to start WireGuard backend.
     case startWireGuardBackend(Int32)
+
+    /// Failure to give a running WireGuard backend a new configuration. It may hold part of it.
+    case setWireGuardConfiguration(Int64)
 }
 
 /// Enum representing internal state of the `WireGuardAdapter`
@@ -235,39 +238,60 @@ public class WireGuardAdapter {
     }
 
     /// Update runtime configuration.
+    ///
+    /// The network settings are applied again only when the new configuration changes them. One
+    /// that differs in its peers alone leaves the routes and DNS as they are, and the tunnel stays
+    /// `connected`. Applying them again takes the routes away for a moment (0.2 s measured on
+    /// macOS), in which the system sends traffic around the tunnel.
     /// - Parameters:
     ///   - tunnelConfiguration: tunnel configuration.
+    ///   - keepingRoutes: leave the routes as they are even when the allowed IPs change. An address
+    ///     only the new configuration leaves out still enters the tunnel and is dropped there; one
+    ///     only the old configuration left out stays outside the tunnel.
     ///   - completionHandler: completion handler.
-    public func update(tunnelConfiguration: TunnelConfiguration, completionHandler: @escaping (WireGuardAdapterError?) -> Void) {
+    public func update(tunnelConfiguration: TunnelConfiguration, keepingRoutes: Bool = false, completionHandler: @escaping (WireGuardAdapterError?) -> Void) {
         workQueue.async {
-            if case .stopped = self.state {
+            let currentSettingsGenerator: PacketTunnelSettingsGenerator
+            switch self.state {
+            case .started(_, let settingsGenerator), .temporaryShutdown(let settingsGenerator):
+                currentSettingsGenerator = settingsGenerator
+
+            case .stopped:
                 completionHandler(.invalidState)
                 return
             }
 
-            // Tell the system that the tunnel is going to reconnect using new WireGuard
-            // configuration.
-            // This will broadcast the `NEVPNStatusDidChange` notification to the GUI process.
-            self.packetTunnelProvider?.reasserting = true
-            defer {
-                self.packetTunnelProvider?.reasserting = false
-            }
-
             do {
-                let settingsGenerator = try self.makeSettingsGenerator(with: tunnelConfiguration)
-                try self.setNetworkSettings(settingsGenerator.generateNetworkSettings())
+                let settingsGenerator = try self.makeSettingsGenerator(
+                    with: tunnelConfiguration,
+                    routedIPs: keepingRoutes ? currentSettingsGenerator.routedIPs : nil
+                )
+                if !settingsGenerator.hasSameNetworkSettings(as: currentSettingsGenerator) {
+                    // Tell the system that the tunnel is going to reconnect using new WireGuard
+                    // configuration.
+                    // This will broadcast the `NEVPNStatusDidChange` notification to the GUI process.
+                    self.packetTunnelProvider?.reasserting = true
+                    defer {
+                        self.packetTunnelProvider?.reasserting = false
+                    }
+                    try self.setNetworkSettings(settingsGenerator.generateNetworkSettings())
+                }
 
                 switch self.state {
                 case .started(let handle, _):
+                    // Recorded first: the network settings above stay applied if the peers fail.
+                    self.state = .started(handle, settingsGenerator)
+
                     let (wgConfig, resolutionResults) = settingsGenerator.uapiConfiguration()
                     self.logEndpointResolutionResults(resolutionResults)
 
-                    wgSetConfig(handle, wgConfig)
+                    let errorCode = wgSetConfig(handle, wgConfig)
+                    guard errorCode == 0 else {
+                        throw WireGuardAdapterError.setWireGuardConfiguration(errorCode)
+                    }
                     #if os(iOS)
                     wgDisableSomeRoamingForBrokenMobileSemantics(handle)
                     #endif
-
-                    self.state = .started(handle, settingsGenerator)
 
                 case .temporaryShutdown:
                     self.state = .temporaryShutdown(settingsGenerator)
@@ -384,13 +408,16 @@ public class WireGuardAdapter {
     }
 
     /// Resolves the hostnames in the given tunnel configuration and return settings generator.
-    /// - Parameter tunnelConfiguration: an instance of type `TunnelConfiguration`.
+    /// - Parameters:
+    ///   - tunnelConfiguration: an instance of type `TunnelConfiguration`.
+    ///   - routedIPs: the addresses to route into the tunnel; the peers' allowed IPs when `nil`.
     /// - Throws: an error of type `WireGuardAdapterError`.
     /// - Returns: an instance of type `PacketTunnelSettingsGenerator`.
-    private func makeSettingsGenerator(with tunnelConfiguration: TunnelConfiguration) throws -> PacketTunnelSettingsGenerator {
+    private func makeSettingsGenerator(with tunnelConfiguration: TunnelConfiguration, routedIPs: [IPAddressRange]? = nil) throws -> PacketTunnelSettingsGenerator {
         return PacketTunnelSettingsGenerator(
             tunnelConfiguration: tunnelConfiguration,
-            resolvedEndpoints: try self.resolvePeers(for: tunnelConfiguration)
+            resolvedEndpoints: try self.resolvePeers(for: tunnelConfiguration),
+            routedIPs: routedIPs
         )
     }
 

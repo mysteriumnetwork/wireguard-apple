@@ -15,10 +15,18 @@ typealias EndpointResolutionResult = Result<(Endpoint, Endpoint), DNSResolutionE
 class PacketTunnelSettingsGenerator {
     let tunnelConfiguration: TunnelConfiguration
     let resolvedEndpoints: [Endpoint?]
+    /// The addresses routed into the tunnel; the peers' allowed IPs unless given.
+    let routedIPs: [IPAddressRange]
 
-    init(tunnelConfiguration: TunnelConfiguration, resolvedEndpoints: [Endpoint?]) {
-        self.tunnelConfiguration = tunnelConfiguration
+    init(tunnelConfiguration: TunnelConfiguration, resolvedEndpoints: [Endpoint?], routedIPs: [IPAddressRange]? = nil) {
+        // A copy: the caller may change its configuration after handing it over.
+        self.tunnelConfiguration = TunnelConfiguration(
+            name: tunnelConfiguration.name,
+            interface: tunnelConfiguration.interface,
+            peers: tunnelConfiguration.peers
+        )
         self.resolvedEndpoints = resolvedEndpoints
+        self.routedIPs = routedIPs ?? tunnelConfiguration.peers.flatMap { $0.allowedIPs }
     }
 
     func endpointUapiConfiguration() -> (String, [EndpointResolutionResult?]) {
@@ -47,9 +55,8 @@ class PacketTunnelSettingsGenerator {
         if let listenPort = tunnelConfiguration.interface.listenPort {
             wgSettings.append("listen_port=\(listenPort)\n")
         }
-        if !tunnelConfiguration.peers.isEmpty {
-            wgSettings.append("replace_peers=true\n")
-        }
+        // Always: a configuration without peers must not keep the old ones on an update.
+        wgSettings.append("replace_peers=true\n")
         assert(tunnelConfiguration.peers.count == resolvedEndpoints.count)
         for (peer, resolvedEndpoint) in zip(self.tunnelConfiguration.peers, self.resolvedEndpoints) {
             wgSettings.append("public_key=\(peer.publicKey.hexKey)\n")
@@ -72,6 +79,18 @@ class PacketTunnelSettingsGenerator {
             }
         }
         return (wgSettings, resolutionResults)
+    }
+
+    /// Whether `other` leads to the network settings this one does. Covers every input of
+    /// `generateNetworkSettings()`; the peers' keys, endpoints and allowed IPs are not among them.
+    func hasSameNetworkSettings(as other: PacketTunnelSettingsGenerator) -> Bool {
+        let interface = tunnelConfiguration.interface
+        let otherInterface = other.tunnelConfiguration.interface
+        return interface.addresses == otherInterface.addresses &&
+            interface.dns == otherInterface.dns &&
+            interface.dnsSearch == otherInterface.dnsSearch &&
+            interface.mtu == otherInterface.mtu &&
+            routedIPs == other.routedIPs
     }
 
     func generateNetworkSettings() -> NEPacketTunnelNetworkSettings {
@@ -161,13 +180,11 @@ class PacketTunnelSettingsGenerator {
             }
         }
 
-        for peer in tunnelConfiguration.peers {
-            for addressRange in peer.allowedIPs {
-                if addressRange.address is IPv4Address {
-                    ipv4IncludedRoutes.append(NEIPv4Route(destinationAddress: "\(addressRange.address)", subnetMask: "\(addressRange.subnetMask())"))
-                } else if addressRange.address is IPv6Address {
-                    ipv6IncludedRoutes.append(NEIPv6Route(destinationAddress: "\(addressRange.address)", networkPrefixLength: NSNumber(value: addressRange.networkPrefixLength)))
-                }
+        for addressRange in routedIPs {
+            if addressRange.address is IPv4Address {
+                ipv4IncludedRoutes.append(NEIPv4Route(destinationAddress: "\(addressRange.address)", subnetMask: "\(addressRange.subnetMask())"))
+            } else if addressRange.address is IPv6Address {
+                ipv6IncludedRoutes.append(NEIPv6Route(destinationAddress: "\(addressRange.address)", networkPrefixLength: NSNumber(value: addressRange.networkPrefixLength)))
             }
         }
         return (ipv4IncludedRoutes, ipv6IncludedRoutes)

@@ -49,6 +49,7 @@ let package = Package(
             publicHeadersPath: "."
         ),
         // The podspec vendors this same xcframework via vendored_frameworks.
-        .binaryTarget(name: "wg-go", path: "Frameworks/wg-go.xcframework")
+        .binaryTarget(name: "wg-go", path: "Frameworks/wg-go.xcframework"),
+        .testTarget(name: "WireGuardKitTests", dependencies: ["WireGuardKit"])
     ]
 )
