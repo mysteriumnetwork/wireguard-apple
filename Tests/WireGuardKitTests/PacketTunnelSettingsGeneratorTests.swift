@@ -130,4 +130,12 @@ final class PacketTunnelSettingsGeneratorTests: XCTestCase {
 
         XCTAssertFalse(next.hasSameNetworkSettings(as: current))
     }
+
+    func testAConfigurationWithoutPeersStillReplacesThePeers() throws {
+        let interface = try configuration().interface
+        let tunnelConfiguration = TunnelConfiguration(name: nil, interface: interface, peers: [])
+        let peerless = PacketTunnelSettingsGenerator(tunnelConfiguration: tunnelConfiguration, resolvedEndpoints: [])
+
+        XCTAssertTrue(peerless.uapiConfiguration().0.contains("replace_peers=true\n"))
+    }
 }

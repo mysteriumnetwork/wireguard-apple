@@ -96,7 +96,8 @@ open class WireGuardTunnelProvider: NEPacketTunnelProvider {
     }
 
     open override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)? = nil) {
-        guard let completionHandler = completionHandler else { return }
+        // A reply is optional: an update sent without one still applies.
+        let completionHandler = completionHandler ?? { _ in }
 
         switch WireGuardProviderMessage(data: messageData) {
         case .runtimeConfiguration:

@@ -55,9 +55,8 @@ class PacketTunnelSettingsGenerator {
         if let listenPort = tunnelConfiguration.interface.listenPort {
             wgSettings.append("listen_port=\(listenPort)\n")
         }
-        if !tunnelConfiguration.peers.isEmpty {
-            wgSettings.append("replace_peers=true\n")
-        }
+        // Always: a configuration without peers must not keep the old ones on an update.
+        wgSettings.append("replace_peers=true\n")
         assert(tunnelConfiguration.peers.count == resolvedEndpoints.count)
         for (peer, resolvedEndpoint) in zip(self.tunnelConfiguration.peers, self.resolvedEndpoints) {
             wgSettings.append("public_key=\(peer.publicKey.hexKey)\n")
